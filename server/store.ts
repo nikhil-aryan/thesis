@@ -4,7 +4,6 @@ import type {
   DeckLanguage,
   DeckRecord,
   FundThesis,
-  MagicLinkChallenge,
   ReviewOutput,
   ReviewRecord,
   ReviewRevision,
@@ -19,42 +18,46 @@ import {
 import {
   formatSupabaseError,
   getSupabaseAdmin,
-  getSupabasePublic,
 } from './supabase.ts';
-
-interface PendingMagicLink {
-  token: string;
-  email: string;
-  userId: string;
-  tokenHash: string;
-  createdAt: string;
-  expiresAt: string;
-  isFirstSignIn: boolean;
-}
 
 const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32);
 const deletedDeckIds = new Set<string>();
 
 const DECKS_BUCKET = 'decks';
+const SHARED_WORKSPACE_EMAIL = 'workspace@thesis-screening.local';
 
-function getChallengeSigningKey(): Buffer {
-  const secret = process.env.SUPABASE_SECRET_KEY || process.env.SESSION_SECRET;
+interface SessionPayload {
+  userId: string;
+  email: string;
+  iat: number;
+  exp: number;
+}
+
+function getSessionSigningKey(): Buffer {
+  const secret = process.env.SESSION_SECRET || process.env.SUPABASE_SECRET_KEY;
   if (secret && secret.trim()) {
     return crypto.createHash('sha256').update(secret.trim()).digest();
   }
   return EPHEMERAL_FALLBACK_KEY;
 }
 
-function signMagicLinkPayload(payload: PendingMagicLink): string {
+function signSessionToken(userId: string, email: string): string {
+  const now = Date.now();
+  const payload: SessionPayload = {
+    userId,
+    email,
+    iat: now,
+    exp: now + 7 * 24 * 60 * 60 * 1000,
+  };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto
-    .createHmac('sha256', getChallengeSigningKey())
+    .createHmac('sha256', getSessionSigningKey())
     .update(encoded)
     .digest('base64url');
   return `${encoded}.${sig}`;
 }
 
-function verifyMagicLinkPayload(token: string): PendingMagicLink | null {
+function verifySignedSessionToken(token: string): SessionPayload | null {
   const dotIndex = token.indexOf('.');
   if (dotIndex <= 0) return null;
   const encoded = token.slice(0, dotIndex);
@@ -62,7 +65,7 @@ function verifyMagicLinkPayload(token: string): PendingMagicLink | null {
   if (!encoded || !sig) return null;
 
   const expectedSig = crypto
-    .createHmac('sha256', getChallengeSigningKey())
+    .createHmac('sha256', getSessionSigningKey())
     .update(encoded)
     .digest('base64url');
 
@@ -73,14 +76,37 @@ function verifyMagicLinkPayload(token: string): PendingMagicLink | null {
   }
 
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as PendingMagicLink;
-    if (!parsed?.tokenHash || !parsed?.email || !parsed?.expiresAt) {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
+    if (!parsed?.userId || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) {
       return null;
     }
     return parsed;
   } catch {
     return null;
   }
+}
+
+function hashPasscodeScrypt(passcode: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(passcode, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPasscodeScrypt(passcode: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = crypto.scryptSync(passcode, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function verifyEnvPasscode(submitted: string, configured: string): boolean {
+  const a = crypto.createHash('sha256').update(submitted).digest();
+  const b = crypto.createHash('sha256').update(configured).digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 interface ProfileRow {
@@ -243,105 +269,52 @@ function mapJobRow(row: JobRow): AnalysisJob {
   };
 }
 
-export async function createMagicLinkChallenge(emailRaw: string): Promise<MagicLinkChallenge> {
-  const email = emailRaw.trim().toLowerCase();
+async function findSharedWorkspaceAuthUser() {
   const admin = getSupabaseAdmin();
-
-  const { data: linkData, error: linkErr } = await admin.auth.admin.generateLink({
-    type: 'magiclink',
-    email,
+  const { data: listData, error: listErr } = await admin.auth.admin.listUsers({
+    page: 1,
+    perPage: 200,
   });
-  if (linkErr || !linkData?.user || !linkData.properties?.hashed_token) {
-    throw formatSupabaseError(linkErr, 'generating magic link');
+  if (listErr) {
+    throw formatSupabaseError(listErr, 'listing workspace users');
   }
-
-  const userId = linkData.user.id;
-  const { data: existingProfile, error: profErr } = await admin
-    .from('profiles')
-    .select('id, display_name')
-    .eq('id', userId)
-    .maybeSingle();
-
-  if (profErr) {
-    throw formatSupabaseError(profErr, 'reading user profile');
-  }
-
-  const isFirstSignIn =
-    !existingProfile || !(existingProfile as { display_name?: string }).display_name?.trim();
-
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
-
-  const payload: PendingMagicLink = {
-    token: '',
-    email,
-    userId,
-    tokenHash: linkData.properties.hashed_token,
-    createdAt: now.toISOString(),
-    expiresAt,
-    isFirstSignIn,
-  };
-  const signedToken = signMagicLinkPayload(payload);
-
-  return {
-    token: signedToken,
-    email,
-    createdAt: now.toISOString(),
-    expiresAt,
-    isFirstSignIn,
-  };
+  const users = listData?.users || [];
+  return (
+    users.find((u) => (u.email || '').toLowerCase() === SHARED_WORKSPACE_EMAIL) || null
+  );
 }
 
-export async function verifyMagicLinkChallenge(
-  token: string,
-  forceExpired?: boolean
-): Promise<
-  | {
-      ok: true;
-      sessionToken: string;
-      user: UserProfile;
-      isFirstSignIn: boolean;
-    }
-  | {
-      ok: false;
-      code: 'EXPIRED' | 'INVALID';
-      message: string;
-    }
-> {
-  const challenge = verifyMagicLinkPayload(token);
-  if (!challenge) {
-    return {
-      ok: false,
-      code: 'INVALID',
-      message: 'This sign-in link is invalid or has already been used. Request a fresh magic link.',
-    };
-  }
-
-  if (forceExpired || new Date(challenge.expiresAt).getTime() <= Date.now()) {
-    return {
-      ok: false,
-      code: 'EXPIRED',
-      message: 'This magic link has expired. Send a new magic link to continue.',
-    };
-  }
-
-  const publicClient = getSupabasePublic();
-  const { data: verifyData, error: verifyErr } = await publicClient.auth.verifyOtp({
-    token_hash: challenge.tokenHash,
-    type: 'email',
-  });
-
-  if (verifyErr || !verifyData.session || !verifyData.user) {
-    return {
-      ok: false,
-      code: 'EXPIRED',
-      message: verifyErr?.message || 'This magic link has expired. Send a new magic link to continue.',
-    };
-  }
-
+async function getOrCreateSharedWorkspaceUser(): Promise<{
+  userId: string;
+  email: string;
+  profile: UserProfile;
+  claimedPasscodeHash: string | null;
+}> {
   const admin = getSupabaseAdmin();
-  const userId = verifyData.user.id;
-  const email = (verifyData.user.email || challenge.email).toLowerCase();
+  let authUser = await findSharedWorkspaceAuthUser();
+
+  if (!authUser) {
+    const { data: created, error: createErr } = await admin.auth.admin.createUser({
+      email: SHARED_WORKSPACE_EMAIL,
+      email_confirm: true,
+      app_metadata: { role: 'workspace' },
+    });
+    if (createErr || !created?.user) {
+      authUser = await findSharedWorkspaceAuthUser();
+      if (!authUser) {
+        throw formatSupabaseError(createErr, 'creating shared workspace user');
+      }
+    } else {
+      authUser = created.user;
+    }
+  }
+
+  const userId = authUser.id;
+  const email = (authUser.email || SHARED_WORKSPACE_EMAIL).toLowerCase();
+  const claimedPasscodeHash =
+    typeof authUser.app_metadata?.passcode_hash === 'string'
+      ? authUser.app_metadata.passcode_hash
+      : null;
 
   const { data: existingProfile, error: profSelectErr } = await admin
     .from('profiles')
@@ -350,52 +323,174 @@ export async function verifyMagicLinkChallenge(
     .maybeSingle();
 
   if (profSelectErr) {
-    throw formatSupabaseError(profSelectErr, 'checking profile');
+    throw formatSupabaseError(profSelectErr, 'checking workspace profile');
   }
 
   let profileRow = existingProfile as ProfileRow | null;
-  let isFirstSignIn = false;
-
   if (!profileRow) {
-    isFirstSignIn = true;
-    const isDemoElena = email === 'elena.martin@horizon-vc.eu';
     const now = new Date().toISOString();
     const { data: insertedProfile, error: insertErr } = await admin
       .from('profiles')
       .upsert({
         id: userId,
         email,
-        display_name: isDemoElena ? 'Elena Martín' : '',
-        fund_name: isDemoElena ? 'Horizon Seed Partners' : '',
-        job_title: isDemoElena ? 'Investment Analyst' : '',
+        display_name: 'Investment Team',
+        fund_name: 'Horizon Seed Partners',
+        job_title: 'Screening Workspace',
         updated_at: now,
       })
       .select('*')
       .single();
 
     if (insertErr || !insertedProfile) {
-      throw formatSupabaseError(insertErr, 'creating profile');
+      throw formatSupabaseError(insertErr, 'creating workspace profile');
     }
     profileRow = insertedProfile as ProfileRow;
-    await seedUserDefaults(userId);
-  } else {
-    isFirstSignIn = !profileRow.display_name?.trim();
-    // Ensure a default thesis exists even if profile was created by DB trigger
-    const { data: existingThesis } = await admin
-      .from('theses')
-      .select('id')
-      .eq('owner_id', userId)
-      .limit(1);
-    if (!existingThesis || existingThesis.length === 0) {
-      await seedUserDefaults(userId);
+  }
+
+  await seedUserDefaults(userId);
+
+  return {
+    userId,
+    email,
+    profile: mapProfileRow(profileRow),
+    claimedPasscodeHash,
+  };
+}
+
+export async function getAccessGateStatus(): Promise<{
+  passcodeConfigured: boolean;
+  requiresSetup: boolean;
+}> {
+  const envPasscode = process.env.ACCESS_PASSCODE?.trim();
+  if (envPasscode) {
+    return { passcodeConfigured: true, requiresSetup: false };
+  }
+  const workspace = await getOrCreateSharedWorkspaceUser();
+  const hasClaimed = Boolean(workspace.claimedPasscodeHash);
+  return {
+    passcodeConfigured: hasClaimed,
+    requiresSetup: !hasClaimed,
+  };
+}
+
+export async function claimWorkspacePasscode(passcodeRaw: string): Promise<
+  | {
+      ok: true;
+      sessionToken: string;
+      user: UserProfile;
     }
+  | {
+      ok: false;
+      status: number;
+      message: string;
+    }
+> {
+  const passcode = passcodeRaw.trim();
+  if (passcode.length < 4 || passcode.length > 64) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Access code must be between 4 and 64 characters.',
+    };
+  }
+
+  if (process.env.ACCESS_PASSCODE?.trim()) {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Workspace access code is already configured on the server.',
+    };
+  }
+
+  const workspace = await getOrCreateSharedWorkspaceUser();
+  if (workspace.claimedPasscodeHash) {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Workspace access code has already been set. Enter the existing code to continue.',
+    };
+  }
+
+  const admin = getSupabaseAdmin();
+  const passcodeHash = hashPasscodeScrypt(passcode);
+  const { error: updateErr } = await admin.auth.admin.updateUserById(workspace.userId, {
+    app_metadata: {
+      role: 'workspace',
+      passcode_hash: passcodeHash,
+    },
+  });
+
+  if (updateErr) {
+    throw formatSupabaseError(updateErr, 'saving workspace access code');
   }
 
   return {
     ok: true,
-    sessionToken: verifyData.session.access_token,
-    user: mapProfileRow(profileRow),
-    isFirstSignIn,
+    sessionToken: signSessionToken(workspace.userId, workspace.email),
+    user: workspace.profile,
+  };
+}
+
+export async function verifyWorkspacePasscode(passcodeRaw: string): Promise<
+  | {
+      ok: true;
+      sessionToken: string;
+      user: UserProfile;
+    }
+  | {
+      ok: false;
+      status: number;
+      message: string;
+    }
+> {
+  const passcode = passcodeRaw.trim();
+  if (!passcode) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Enter the access code to unlock the workspace.',
+    };
+  }
+
+  const workspace = await getOrCreateSharedWorkspaceUser();
+  const envPasscode = process.env.ACCESS_PASSCODE?.trim();
+
+  if (envPasscode) {
+    if (!verifyEnvPasscode(passcode, envPasscode)) {
+      return {
+        ok: false,
+        status: 401,
+        message: 'Incorrect access code. Please try again.',
+      };
+    }
+    return {
+      ok: true,
+      sessionToken: signSessionToken(workspace.userId, workspace.email),
+      user: workspace.profile,
+    };
+  }
+
+  if (!workspace.claimedPasscodeHash) {
+    return {
+      ok: false,
+      status: 403,
+      message: 'No access code has been configured yet. Set a workspace access code first.',
+    };
+  }
+
+  if (!verifyPasscodeScrypt(passcode, workspace.claimedPasscodeHash)) {
+    return {
+      ok: false,
+      status: 401,
+      message: 'Incorrect access code. Please try again.',
+    };
+  }
+
+  return {
+    ok: true,
+    sessionToken: signSessionToken(workspace.userId, workspace.email),
+    user: workspace.profile,
   };
 }
 
@@ -403,6 +498,13 @@ export async function verifyAccessToken(
   token: string | undefined
 ): Promise<{ userId: string; email: string } | null> {
   if (!token) return null;
+  const signed = verifySignedSessionToken(token);
+  if (signed) {
+    return {
+      userId: signed.userId,
+      email: signed.email,
+    };
+  }
   const admin = getSupabaseAdmin();
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
@@ -412,13 +514,8 @@ export async function verifyAccessToken(
   };
 }
 
-export async function revokeSession(token: string): Promise<void> {
-  const admin = getSupabaseAdmin();
-  try {
-    await admin.auth.admin.signOut(token);
-  } catch {
-    // Token may already be expired or signed out
-  }
+export async function revokeSession(_token: string): Promise<void> {
+  // Stateless Bearer tokens are dropped from client memory on lock/sign-out
 }
 
 export async function seedUserDefaults(userId: string): Promise<void> {

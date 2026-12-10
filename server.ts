@@ -5,13 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 import { z } from 'zod';
 import {
+  claimWorkspacePasscode,
   completeReviewWithAiResult,
   createDeckReviewAndJob,
-  createMagicLinkChallenge,
   createSignedDeckUploadUrl,
   deleteDeckAndReviews,
   downloadStagedDeckPdf,
   failReviewJob,
+  getAccessGateStatus,
   getDeckForOwner,
   getJobByReviewForOwner,
   getJobForOwner,
@@ -30,7 +31,7 @@ import {
   updateJobState,
   updateUserProfile,
   verifyAccessToken,
-  verifyMagicLinkChallenge,
+  verifyWorkspacePasscode,
 } from './server/store.ts';
 import { analyzePitchDeckWithGemini } from './server/geminiAnalyzer.ts';
 import { MAX_PDF_BYTES, MAX_PDF_PAGES, isValidPdfHeader } from './src/utils/pdfValidation.ts';
@@ -85,44 +86,56 @@ function sendRouteError(res: express.Response, err: unknown, fallback: string): 
 
 // --- Auth Routes ---
 
-app.post('/api/auth/magic-link', async (req, res) => {
-  const schema = z.object({ email: z.string().email() });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Please enter a valid work email address.' });
-    return;
-  }
+app.get('/api/auth/status', async (_req, res) => {
   try {
-    const challenge = await createMagicLinkChallenge(parsed.data.email);
-    res.json({ challenge });
+    const status = await getAccessGateStatus();
+    res.json(status);
   } catch (err) {
-    sendRouteError(res, err, 'Could not issue magic link.');
+    sendRouteError(res, err, 'Unable to check workspace access status.');
   }
 });
 
-app.post('/api/auth/verify', async (req, res) => {
-  const schema = z.object({
-    token: z.string().min(1),
-    simulateExpired: z.boolean().optional(),
-  });
+app.post('/api/auth/claim-passcode', async (req, res) => {
+  const schema = z.object({ passcode: z.string().min(4).max(64) });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Missing magic link verification token.' });
+    res.status(400).json({ error: 'Access code must be between 4 and 64 characters.' });
     return;
   }
   try {
-    const result = await verifyMagicLinkChallenge(parsed.data.token, parsed.data.simulateExpired);
+    const result = await claimWorkspacePasscode(parsed.data.passcode);
     if (!result.ok) {
-      res.status(400).json({ error: result.message, code: result.code });
+      res.status(result.status).json({ error: result.message });
       return;
     }
     res.json({
       sessionToken: result.sessionToken,
       user: result.user,
-      isFirstSignIn: result.isFirstSignIn,
     });
   } catch (err) {
-    sendRouteError(res, err, 'Magic link verification failed.');
+    sendRouteError(res, err, 'Could not configure workspace access code.');
+  }
+});
+
+app.post('/api/auth/unlock', async (req, res) => {
+  const schema = z.object({ passcode: z.string().min(1) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Enter the access code to unlock.' });
+    return;
+  }
+  try {
+    const result = await verifyWorkspacePasscode(parsed.data.passcode);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.message });
+      return;
+    }
+    res.json({
+      sessionToken: result.sessionToken,
+      user: result.user,
+    });
+  } catch (err) {
+    sendRouteError(res, err, 'Unable to verify access code.');
   }
 });
 

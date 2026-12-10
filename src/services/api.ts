@@ -3,7 +3,6 @@ import type {
   DeckLanguage,
   DeckRecord,
   FundThesis,
-  MagicLinkChallenge,
   ReviewOutput,
   ReviewRecord,
   UserProfile,
@@ -68,35 +67,48 @@ async function apiFetch<T>(
   return (await response.json()) as T;
 }
 
-export async function requestMagicLink(email: string): Promise<MagicLinkChallenge> {
-  const data = await apiFetch<{ challenge: MagicLinkChallenge }>(
-    '/api/auth/magic-link',
-    {
-      method: 'POST',
-      body: JSON.stringify({ email }),
-    },
+export async function fetchAccessStatus(): Promise<{
+  passcodeConfigured: boolean;
+  requiresSetup: boolean;
+}> {
+  return apiFetch<{ passcodeConfigured: boolean; requiresSetup: boolean }>(
+    '/api/auth/status',
+    { method: 'GET' },
     null
   );
-  return data.challenge;
 }
 
-export async function verifyMagicLink(
-  token: string,
-  simulateExpired = false
-): Promise<{
+export async function unlockWithPasscode(passcode: string): Promise<{
   sessionToken: string;
   user: UserProfile;
-  isFirstSignIn: boolean;
 }> {
   const data = await apiFetch<{
     sessionToken: string;
     user: UserProfile;
-    isFirstSignIn: boolean;
   }>(
-    '/api/auth/verify',
+    '/api/auth/unlock',
     {
       method: 'POST',
-      body: JSON.stringify({ token, simulateExpired }),
+      body: JSON.stringify({ passcode }),
+    },
+    null
+  );
+  setStoredSessionToken(data.sessionToken);
+  return data;
+}
+
+export async function claimInitialPasscode(passcode: string): Promise<{
+  sessionToken: string;
+  user: UserProfile;
+}> {
+  const data = await apiFetch<{
+    sessionToken: string;
+    user: UserProfile;
+  }>(
+    '/api/auth/claim-passcode',
+    {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
     },
     null
   );

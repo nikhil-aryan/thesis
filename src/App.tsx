@@ -211,13 +211,8 @@ export default function App() {
     isFirstSignIn: boolean;
     returnTo?: string;
   }) => {
-    setIsFirstSignIn(result.isFirstSignIn);
+    setIsFirstSignIn(false);
     await loadAuthenticatedWorkspace();
-
-    if (result.isFirstSignIn) {
-      commitRoute({ name: 'profile' });
-      return;
-    }
 
     if (result.returnTo) {
       const safePath = validateReturnRoute(result.returnTo);

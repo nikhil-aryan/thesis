@@ -131,6 +131,8 @@ declare module 'react-native' {
     keyboardType?: 'default' | 'email-address' | 'numeric' | 'phone-pad';
     autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
     autoCorrect?: boolean;
+    secureTextEntry?: boolean;
+    onSubmitEditing?: () => void;
     style?: StyleProp<TextStyle>;
   }
 

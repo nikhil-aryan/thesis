@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -9,8 +9,12 @@ import {
   View,
 } from 'react-native';
 import { Colors, Radii, TouchTarget, Typography } from '../theme/tokens';
-import type { MagicLinkChallenge, UserProfile } from '../types/domain';
-import { requestMagicLink, verifyMagicLink } from '../services/api';
+import type { UserProfile } from '../types/domain';
+import {
+  claimInitialPasscode,
+  fetchAccessStatus,
+  unlockWithPasscode,
+} from '../services/api';
 
 interface SignInScreenProps {
   returnTo?: string;
@@ -26,47 +30,90 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
   returnTo,
   onAuthenticated,
 }) => {
-  const [email, setEmail] = useState('elena.martin@horizon-vc.eu');
-  const [challenge, setChallenge] = useState<MagicLinkChallenge | null>(null);
-  const [status, setStatus] = useState<'idle' | 'sending' | 'pending' | 'verifying' | 'expired' | 'error'>('idle');
+  const [passcode, setPasscode] = useState('');
+  const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [requiresSetup, setRequiresSetup] = useState(false);
+  const [checkingStatus, setCheckingStatus] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const handleSendLink = async () => {
-    const trimmed = email.trim();
-    if (!trimmed || !trimmed.includes('@')) {
-      setStatus('error');
-      setErrorMessage('Enter a valid email address to receive a sign-in link.');
+  useEffect(() => {
+    let cancelled = false;
+    async function loadStatus() {
+      try {
+        const status = await fetchAccessStatus();
+        if (!cancelled) {
+          setRequiresSetup(status.requiresSetup);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMessage(
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach workspace server.'
+          );
+        }
+      } finally {
+        if (!cancelled) setCheckingStatus(false);
+      }
+    }
+    void loadStatus();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleUnlock = async () => {
+    const trimmed = passcode.trim();
+    if (!trimmed) {
+      setErrorMessage('Enter the access code to unlock the workspace.');
       return;
     }
 
-    setStatus('sending');
+    setSubmitting(true);
     setErrorMessage(null);
     try {
-      const nextChallenge = await requestMagicLink(trimmed);
-      setChallenge(nextChallenge);
-      setStatus('pending');
-    } catch (err) {
-      setStatus('error');
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Could not send magic link.'
-      );
-    }
-  };
-
-  const handleVerify = async (simulateExpired = false) => {
-    if (!challenge) return;
-    setStatus('verifying');
-    setErrorMessage(null);
-    try {
-      const result = await verifyMagicLink(challenge.token, simulateExpired);
+      const result = await unlockWithPasscode(trimmed);
       onAuthenticated({
         ...result,
+        isFirstSignIn: false,
         returnTo,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Verification failed.';
-      setStatus('expired');
-      setErrorMessage(msg);
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Incorrect access code.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleClaimSetup = async () => {
+    const trimmed = passcode.trim();
+    if (trimmed.length < 4) {
+      setErrorMessage('Access code must be at least 4 characters.');
+      return;
+    }
+    if (trimmed !== confirmPasscode.trim()) {
+      setErrorMessage('Access codes do not match.');
+      return;
+    }
+
+    setSubmitting(true);
+    setErrorMessage(null);
+    try {
+      const result = await claimInitialPasscode(trimmed);
+      onAuthenticated({
+        ...result,
+        isFirstSignIn: false,
+        returnTo,
+      });
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to save workspace access code.'
+      );
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -78,108 +125,105 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
     >
       <View style={styles.card}>
         <Text style={styles.kicker}>Thesis Screening</Text>
-        <Text style={styles.title}>Sign in with magic link</Text>
+        <Text style={styles.title}>
+          {requiresSetup ? 'Set workspace access code' : 'Enter access code'}
+        </Text>
         <Text style={styles.subtitle}>
-          Private venture screening workspace for inspecting pitch-deck evidence, checking
-          fund thesis fit, and exporting partner briefs.
+          {requiresSetup
+            ? 'Set a shared access code for your team. Anyone with this code can open the screening workspace.'
+            : 'Private venture screening workspace for inspecting pitch-deck evidence, checking fund thesis fit, and exporting partner briefs.'}
         </Text>
 
         {returnTo && returnTo !== '/app' ? (
           <View style={styles.infoBanner}>
             <Text style={styles.infoBannerText}>
-              Sign in to open your requested review ({returnTo}).
+              Unlock workspace to open your requested review ({returnTo}).
             </Text>
           </View>
         ) : null}
 
-        <View style={styles.fieldGroup}>
-          <Text style={styles.label}>Work Email</Text>
-          <TextInput
-            value={email}
-            onChangeText={(text) => {
-              setEmail(text);
-              if (status === 'error' || status === 'expired') {
-                setStatus('idle');
-                setErrorMessage(null);
-              }
-            }}
-            placeholder="name@fund.example"
-            placeholderTextColor={Colors.textMuted}
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={status !== 'sending' && status !== 'verifying'}
-            style={styles.input}
-            accessibilityLabel="Work email address"
-          />
-        </View>
-
-        {errorMessage ? (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorText}>{errorMessage}</Text>
-          </View>
-        ) : null}
-
-        {status === 'pending' && challenge ? (
-          <View style={styles.pendingBox}>
-            <Text style={styles.pendingTitle}>Magic link ready for {challenge.email}</Text>
-            <Text style={styles.pendingBody}>
-              A single-use verification link has been issued and expires in 15 minutes. Open
-              the link below to sign in, or test expired-link recovery.
-            </Text>
-
-            <View style={styles.pendingActions}>
-              <Pressable
-                onPress={() => void handleVerify(false)}
-                style={styles.primaryButton}
-                accessibilityRole="button"
-              >
-                <Text style={styles.primaryButtonText}>Open Magic Link</Text>
-              </Pressable>
-
-              <View style={styles.secondaryRow}>
-                <Pressable
-                  onPress={() => void handleSendLink()}
-                  style={styles.secondaryButton}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.secondaryButtonText}>Resend Link</Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => void handleVerify(true)}
-                  style={styles.secondaryButton}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.secondaryButtonText}>Simulate Expired Link</Text>
-                </Pressable>
-              </View>
-            </View>
+        {checkingStatus ? (
+          <View style={styles.loadingRow}>
+            <ActivityIndicator size="small" color={Colors.primary} />
+            <Text style={styles.loadingText}>Checking workspace lock…</Text>
           </View>
         ) : (
-          <Pressable
-            onPress={() => void handleSendLink()}
-            disabled={status === 'sending' || status === 'verifying'}
-            style={[
-              styles.primaryButton,
-              (status === 'sending' || status === 'verifying') && styles.buttonDisabled,
-            ]}
-            accessibilityRole="button"
-          >
-            {status === 'sending' || status === 'verifying' ? (
-              <ActivityIndicator size="small" color={Colors.primaryText} />
-            ) : (
-              <Text style={styles.primaryButtonText}>
-                {status === 'expired' ? 'Send Fresh Magic Link' : 'Send Magic Link'}
+          <>
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>
+                {requiresSetup ? 'New Access Code' : 'Access Code'}
               </Text>
-            )}
-          </Pressable>
+              <TextInput
+                value={passcode}
+                onChangeText={(text) => {
+                  setPasscode(text);
+                  if (errorMessage) setErrorMessage(null);
+                }}
+                placeholder="Enter access code"
+                placeholderTextColor={Colors.textMuted}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!submitting}
+                onSubmitEditing={() => {
+                  if (!requiresSetup) void handleUnlock();
+                }}
+                style={styles.input}
+                accessibilityLabel="Workspace access code"
+              />
+            </View>
+
+            {requiresSetup ? (
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>Confirm Access Code</Text>
+                <TextInput
+                  value={confirmPasscode}
+                  onChangeText={(text) => {
+                    setConfirmPasscode(text);
+                    if (errorMessage) setErrorMessage(null);
+                  }}
+                  placeholder="Re-enter access code"
+                  placeholderTextColor={Colors.textMuted}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!submitting}
+                  onSubmitEditing={() => void handleClaimSetup()}
+                  style={styles.input}
+                  accessibilityLabel="Confirm workspace access code"
+                />
+              </View>
+            ) : null}
+
+            {errorMessage ? (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorText}>{errorMessage}</Text>
+              </View>
+            ) : null}
+
+            <Pressable
+              onPress={() =>
+                void (requiresSetup ? handleClaimSetup() : handleUnlock())
+              }
+              disabled={submitting}
+              style={[styles.primaryButton, submitting && styles.buttonDisabled]}
+              accessibilityRole="button"
+            >
+              {submitting ? (
+                <ActivityIndicator size="small" color={Colors.primaryText} />
+              ) : (
+                <Text style={styles.primaryButtonText}>
+                  {requiresSetup ? 'Save Code & Enter Workspace' : 'Unlock Workspace'}
+                </Text>
+              )}
+            </Pressable>
+          </>
         )}
 
         <View style={styles.footerNote}>
           <Text style={styles.footerText}>
-            Each signed-in account has private, owner-isolated decks, fund theses, and
-            saved revisions. First sign-in opens your profile before entering the workspace.
+            Shared workspace protected by a single access code. No individual account
+            sign-up required.
           </Text>
         </View>
       </View>
@@ -200,7 +244,7 @@ const styles = StyleSheet.create({
   },
   card: {
     width: '100%',
-    maxWidth: 480,
+    maxWidth: 460,
     backgroundColor: Colors.surface,
     borderRadius: Radii.panel,
     borderWidth: 1,
@@ -239,6 +283,17 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.primary,
   },
+  loadingRow: {
+    minHeight: TouchTarget.minHeight,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  loadingText: {
+    fontFamily: Typography.bodyFont,
+    fontSize: 14,
+    color: Colors.textSecondary,
+  },
   fieldGroup: {
     gap: 8,
   },
@@ -256,7 +311,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.canvas,
     paddingHorizontal: 14,
     fontFamily: Typography.bodyFont,
-    fontSize: 15,
+    fontSize: 16,
     color: Colors.primary,
   },
   errorBox: {
@@ -270,35 +325,6 @@ const styles = StyleSheet.create({
     fontFamily: Typography.bodyFont,
     fontSize: 14,
     color: Colors.dangerText,
-  },
-  pendingBox: {
-    backgroundColor: Colors.canvas,
-    borderWidth: 1,
-    borderColor: Colors.borderStrong,
-    borderRadius: Radii.panel,
-    padding: 16,
-    gap: 12,
-  },
-  pendingTitle: {
-    fontFamily: Typography.bodyFont,
-    fontSize: 15,
-    fontWeight: '700',
-    color: Colors.primary,
-  },
-  pendingBody: {
-    fontFamily: Typography.bodyFont,
-    fontSize: 14,
-    lineHeight: 20,
-    color: Colors.textSecondary,
-  },
-  pendingActions: {
-    gap: 10,
-    marginTop: 4,
-  },
-  secondaryRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
   },
   primaryButton: {
     minHeight: TouchTarget.minHeight,
@@ -316,23 +342,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: Colors.primaryText,
-  },
-  secondaryButton: {
-    minHeight: TouchTarget.minHeight,
-    borderRadius: Radii.control,
-    borderWidth: 1,
-    borderColor: Colors.borderStrong,
-    backgroundColor: Colors.surface,
-    paddingHorizontal: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexGrow: 1,
-  },
-  secondaryButtonText: {
-    fontFamily: Typography.bodyFont,
-    fontSize: 14,
-    fontWeight: '600',
-    color: Colors.primary,
   },
   footerNote: {
     borderTopWidth: 1,
