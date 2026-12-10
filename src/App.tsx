@@ -352,6 +352,7 @@ export default function App() {
             reviewId={route.reviewId}
             activeThesis={thesis}
             deck={activeDeckForReview}
+            profile={profile}
             onReviewUpdated={(updated) => {
               setReviews((prev) => {
                 const exists = prev.some((r) => r.id === updated.id);

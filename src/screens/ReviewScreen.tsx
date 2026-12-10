@@ -20,6 +20,7 @@ import type {
   FundThesis,
   ReviewOutput,
   ReviewRecord,
+  UserProfile,
 } from '../types/domain';
 import { FactFlagBadge, FitStatusBadge } from '../components/StatusBadge';
 import { PdfViewerPane } from '../components/PdfViewerPane';
@@ -28,6 +29,7 @@ import {
   getAffectedCriteriaForFactKey,
 } from '../utils/pdfValidation';
 import { downloadReviewBriefPdf } from '../utils/pdfExport';
+import { buildFactsCsv, buildFounderFollowUpEmail } from '../utils/followUpExport';
 import {
   fetchJobStatus,
   fetchReview,
@@ -39,16 +41,44 @@ interface ReviewScreenProps {
   reviewId: string;
   activeThesis: FundThesis | null;
   deck: DeckRecord | null;
+  profile?: UserProfile | null;
   onReviewUpdated: (review: ReviewRecord) => void;
   onRequestDeleteDeck: (deck: DeckRecord) => void;
   onBackToWorkspace: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export const ReviewScreen: React.FC<ReviewScreenProps> = ({
   reviewId,
   activeThesis,
   deck,
+  profile,
   onReviewUpdated,
   onRequestDeleteDeck,
   onBackToWorkspace,
@@ -70,6 +100,15 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
   const [exporting, setExporting] = useState(false);
   const [showUnsavedExportModal, setShowUnsavedExportModal] = useState(false);
   const [showOriginalAi, setShowOriginalAi] = useState(false);
+
+  const [showFollowUpModal, setShowFollowUpModal] = useState(false);
+  const [followUpIncludePages, setFollowUpIncludePages] = useState(true);
+  const [followUpIncludeContext, setFollowUpIncludeContext] = useState(false);
+  const [followUpIncludeUnclear, setFollowUpIncludeUnclear] = useState(true);
+  const [followUpSubject, setFollowUpSubject] = useState('');
+  const [followUpBody, setFollowUpBody] = useState('');
+  const [followUpCopyState, setFollowUpCopyState] = useState<'idle' | 'body' | 'subject'>('idle');
+  const [factsCopied, setFactsCopied] = useState(false);
 
   const [currentPdfPage, setCurrentPdfPage] = useState(1);
   const [highlightedCitation, setHighlightedCitation] = useState<string | null>(null);
@@ -302,6 +341,50 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
     }
   };
 
+  const regenerateFollowUpDraft = (opts: {
+    includePages: boolean;
+    includeContext: boolean;
+    includeUnclear: boolean;
+  }) => {
+    if (!review || !draft) return;
+    const companyFact = draft.facts.find((f) => f.key === 'company');
+    const companyName = companyFact?.value || review.filename.replace(/\.pdf$/i, '');
+    const unclearCriteria = draft.criteria.filter((c) => c.status === 'unclear');
+    const generated = buildFounderFollowUpEmail({
+      companyName,
+      filename: review.filename,
+      questions: draft.questions,
+      unclearCriteria,
+      senderName: profile?.displayName,
+      fundName: profile?.fundName,
+      includePageRefs: opts.includePages,
+      includeContext: opts.includeContext,
+      includeUnclearCriteria: opts.includeUnclear,
+    });
+    setFollowUpSubject(generated.subject);
+    setFollowUpBody(generated.body);
+    setFollowUpCopyState('idle');
+  };
+
+  const handleOpenFollowUp = () => {
+    regenerateFollowUpDraft({
+      includePages: followUpIncludePages,
+      includeContext: followUpIncludeContext,
+      includeUnclear: followUpIncludeUnclear,
+    });
+    setShowFollowUpModal(true);
+  };
+
+  const handleCopyFactsCsv = async () => {
+    if (!draft) return;
+    const csv = buildFactsCsv(draft.facts);
+    const copied = await copyTextToClipboard(csv);
+    if (copied) {
+      setFactsCopied(true);
+      setTimeout(() => setFactsCopied(false), 2400);
+    }
+  };
+
   if (loading) {
     return (
       <View style={styles.centerBox}>
@@ -492,6 +575,14 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
               </Text>
             </Pressable>
 
+            <Pressable
+              onPress={handleOpenFollowUp}
+              style={styles.secondaryButton}
+              accessibilityRole="button"
+            >
+              <Text style={styles.secondaryButtonText}>Founder Follow-Up</Text>
+            </Pressable>
+
             {deck ? (
               <Pressable
                 onPress={() => onRequestDeleteDeck(deck)}
@@ -659,7 +750,18 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
 
             {/* Extracted Facts */}
             <View style={styles.sectionCard}>
-              <Text style={styles.sectionTitle}>Extracted Deck Facts</Text>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.sectionTitle}>Extracted Deck Facts</Text>
+                <Pressable
+                  onPress={() => void handleCopyFactsCsv()}
+                  style={styles.secondaryButton}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.secondaryButtonText}>
+                    {factsCopied ? 'Copied CSV' : 'Copy Facts (CSV)'}
+                  </Text>
+                </Pressable>
+              </View>
 
               {draft.facts.map((f, idx) => (
                 <View key={f.key} style={styles.itemBlock}>
@@ -716,13 +818,22 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
             <View style={styles.sectionCard}>
               <View style={styles.sectionHeaderRow}>
                 <Text style={styles.sectionTitle}>Unanswered Diligence Questions</Text>
-                <Pressable
-                  onPress={handleAddQuestion}
-                  style={styles.secondaryButton}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.secondaryButtonText}>Add Question</Text>
-                </Pressable>
+                <View style={styles.sectionHeaderActions}>
+                  <Pressable
+                    onPress={handleOpenFollowUp}
+                    style={styles.secondaryButton}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.secondaryButtonText}>Draft Follow-Up</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={handleAddQuestion}
+                    style={styles.secondaryButton}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.secondaryButtonText}>Add Question</Text>
+                  </Pressable>
+                </View>
               </View>
 
               {draft.questions.map((q, idx) => (
@@ -877,7 +988,9 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
               currentPage={currentPdfPage}
               highlightedCitationLabel={highlightedCitation}
               hasVisualOnlyWarning={hasVisualOnly}
-              shortcutsEnabled={review.status === 'ready' && !showUnsavedExportModal}
+              shortcutsEnabled={
+                review.status === 'ready' && !showUnsavedExportModal && !showFollowUpModal
+              }
               onPageChange={(page) => {
                 setCurrentPdfPage(page);
                 setHighlightedCitation(null);
@@ -936,6 +1049,174 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
                 accessibilityRole="button"
               >
                 <Text style={styles.primaryButtonText}>Save & Export PDF</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+      {/* Founder Follow-Up Email Modal */}
+      <Modal
+        visible={showFollowUpModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowFollowUpModal(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalPanel, styles.followUpModalPanel]}>
+            <Text style={styles.modalTitle}>Founder Follow-Up Email</Text>
+            <Text style={styles.modalBody}>
+              Generated from your current diligence questions and unclear thesis items. Edit
+              freely before copying into your email client.
+            </Text>
+
+            <View style={styles.followUpOptionsRow}>
+              <Pressable
+                onPress={() => {
+                  const next = !followUpIncludePages;
+                  setFollowUpIncludePages(next);
+                  regenerateFollowUpDraft({
+                    includePages: next,
+                    includeContext: followUpIncludeContext,
+                    includeUnclear: followUpIncludeUnclear,
+                  });
+                }}
+                style={[
+                  styles.statusOptionButton,
+                  followUpIncludePages && styles.statusOptionButtonActive,
+                ]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: followUpIncludePages }}
+              >
+                <Text
+                  style={[
+                    styles.statusOptionText,
+                    followUpIncludePages && styles.statusOptionTextActive,
+                  ]}
+                >
+                  {followUpIncludePages ? '✓ Slide Refs' : 'Slide Refs'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  const next = !followUpIncludeUnclear;
+                  setFollowUpIncludeUnclear(next);
+                  regenerateFollowUpDraft({
+                    includePages: followUpIncludePages,
+                    includeContext: followUpIncludeContext,
+                    includeUnclear: next,
+                  });
+                }}
+                style={[
+                  styles.statusOptionButton,
+                  followUpIncludeUnclear && styles.statusOptionButtonActive,
+                ]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: followUpIncludeUnclear }}
+              >
+                <Text
+                  style={[
+                    styles.statusOptionText,
+                    followUpIncludeUnclear && styles.statusOptionTextActive,
+                  ]}
+                >
+                  {followUpIncludeUnclear ? '✓ Unclear Mandate Items' : 'Unclear Mandate Items'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  const next = !followUpIncludeContext;
+                  setFollowUpIncludeContext(next);
+                  regenerateFollowUpDraft({
+                    includePages: followUpIncludePages,
+                    includeContext: next,
+                    includeUnclear: followUpIncludeUnclear,
+                  });
+                }}
+                style={[
+                  styles.statusOptionButton,
+                  followUpIncludeContext && styles.statusOptionButtonActive,
+                ]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: followUpIncludeContext }}
+              >
+                <Text
+                  style={[
+                    styles.statusOptionText,
+                    followUpIncludeContext && styles.statusOptionTextActive,
+                  ]}
+                >
+                  {followUpIncludeContext ? '✓ Question Context' : 'Question Context'}
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.followUpFieldGroup}>
+              <View style={styles.followUpLabelRow}>
+                <Text style={styles.itemTitle}>Subject</Text>
+                <Pressable
+                  onPress={() => {
+                    void (async () => {
+                      const ok = await copyTextToClipboard(followUpSubject);
+                      if (ok) {
+                        setFollowUpCopyState('subject');
+                        setTimeout(() => setFollowUpCopyState('idle'), 2200);
+                      }
+                    })();
+                  }}
+                  style={styles.inlineCopyButton}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.inlineCopyText}>
+                    {followUpCopyState === 'subject' ? 'Copied Subject' : 'Copy Subject'}
+                  </Text>
+                </Pressable>
+              </View>
+              <TextInput
+                value={followUpSubject}
+                onChangeText={setFollowUpSubject}
+                style={styles.itemInput}
+                accessibilityLabel="Follow-up email subject"
+              />
+            </View>
+
+            <View style={styles.followUpFieldGroup}>
+              <Text style={styles.itemTitle}>Message Body</Text>
+              <TextInput
+                value={followUpBody}
+                onChangeText={setFollowUpBody}
+                multiline
+                style={styles.followUpBodyInput}
+                accessibilityLabel="Follow-up email body"
+              />
+            </View>
+
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setShowFollowUpModal(false)}
+                style={styles.secondaryButton}
+                accessibilityRole="button"
+              >
+                <Text style={styles.secondaryButtonText}>Close</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  void (async () => {
+                    const ok = await copyTextToClipboard(followUpBody);
+                    if (ok) {
+                      setFollowUpCopyState('body');
+                      setTimeout(() => setFollowUpCopyState('idle'), 2500);
+                    }
+                  })();
+                }}
+                style={styles.primaryButton}
+                accessibilityRole="button"
+              >
+                <Text style={styles.primaryButtonText}>
+                  {followUpCopyState === 'body' ? 'Copied Email Body' : 'Copy Email Body'}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -1453,5 +1734,59 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'flex-end',
     gap: 10,
+  },
+  sectionHeaderActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  followUpModalPanel: {
+    maxWidth: 640,
+    maxHeight: '90%',
+  },
+  followUpOptionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  followUpFieldGroup: {
+    gap: 6,
+  },
+  followUpLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  inlineCopyButton: {
+    minHeight: TouchTarget.minHeight,
+    paddingHorizontal: 12,
+    borderRadius: Radii.control,
+    borderWidth: 1,
+    borderColor: Colors.borderStrong,
+    backgroundColor: Colors.canvas,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  inlineCopyText: {
+    fontFamily: Typography.bodyFont,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.primary,
+  },
+  followUpBodyInput: {
+    minHeight: 220,
+    maxHeight: 320,
+    borderRadius: Radii.control,
+    borderWidth: 1,
+    borderColor: Colors.borderStrong,
+    backgroundColor: Colors.canvas,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontFamily: Typography.bodyFont,
+    fontSize: 14,
+    lineHeight: 20,
+    color: Colors.primary,
+    textAlignVertical: 'top',
   },
 });
