@@ -1,0 +1,6 @@
+{
+  "name": "Thesis Screening",
+  "description": "Cross-platform venture screening workspace for extracting pitch-deck facts, evaluating fund thesis fit with page citations, and exporting partner briefs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
