@@ -25,6 +25,7 @@ interface PdfViewerPaneProps {
   currentPage: number;
   highlightedCitationLabel?: string | null;
   hasVisualOnlyWarning?: boolean;
+  shortcutsEnabled?: boolean;
   onPageChange: (page: number) => void;
 }
 
@@ -37,6 +38,7 @@ export const PdfViewerPane: React.FC<PdfViewerPaneProps> = ({
   currentPage,
   highlightedCitationLabel,
   hasVisualOnlyWarning,
+  shortcutsEnabled = true,
   onPageChange,
 }) => {
   const [zoomIndex, setZoomIndex] = useState(1); // 1.0x default
@@ -46,6 +48,8 @@ export const PdfViewerPane: React.FC<PdfViewerPaneProps> = ({
   const [renderingPage, setRenderingPage] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const pageStripRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
 
   const zoom = ZOOM_LEVELS[zoomIndex];
@@ -155,6 +159,60 @@ export const PdfViewerPane: React.FC<PdfViewerPaneProps> = ({
   const effectivePages = docPageCount || totalPages || 1;
   const safePage = Math.max(1, Math.min(currentPage, effectivePages));
 
+  useEffect(() => {
+    canvasScrollRef.current?.scrollTo({ x: 0, y: 0, animated: false });
+    if (pageStripRef.current) {
+      const targetX = Math.max(0, (safePage - 3) * 50);
+      pageStripRef.current.scrollTo({ x: targetX, animated: true });
+    }
+  }, [safePage]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !shortcutsEnabled) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+
+      const active = document.activeElement as HTMLElement | null;
+      if (active) {
+        const tag = active.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          active.isContentEditable
+        ) {
+          return;
+        }
+      }
+
+      if (event.key === 'ArrowLeft') {
+        if (safePage > 1) {
+          event.preventDefault();
+          onPageChange(safePage - 1);
+        }
+      } else if (event.key === 'ArrowRight') {
+        if (safePage < effectivePages) {
+          event.preventDefault();
+          onPageChange(safePage + 1);
+        }
+      } else if (event.key === '=' || event.key === '+') {
+        event.preventDefault();
+        setZoomIndex((z) => Math.min(ZOOM_LEVELS.length - 1, z + 1));
+      } else if (event.key === '-') {
+        event.preventDefault();
+        setZoomIndex((z) => Math.max(0, z - 1));
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [shortcutsEnabled, safePage, effectivePages, onPageChange]);
+
   return (
     <View style={styles.container}>
       {/* Viewer Toolbar */}
@@ -240,6 +298,7 @@ export const PdfViewerPane: React.FC<PdfViewerPaneProps> = ({
 
       {/* Page Quick Selector Strip */}
       <ScrollView
+        ref={pageStripRef}
         horizontal
         showsHorizontalScrollIndicator={false}
         style={styles.pageStrip}
@@ -265,6 +324,7 @@ export const PdfViewerPane: React.FC<PdfViewerPaneProps> = ({
 
       {/* Canvas Viewport */}
       <ScrollView
+        ref={canvasScrollRef}
         style={styles.canvasScroll}
         contentContainerStyle={styles.canvasScrollContent}
         horizontal={zoom > 1}
@@ -295,6 +355,14 @@ export const PdfViewerPane: React.FC<PdfViewerPaneProps> = ({
           </View>
         )}
       </ScrollView>
+
+      {Platform.OS === 'web' ? (
+        <View style={styles.shortcutFooter}>
+          <Text style={styles.shortcutFooterText}>
+            Shortcuts: ← / → turn pages · + / − zoom
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 };
@@ -435,7 +503,7 @@ const styles = StyleSheet.create({
   canvasScroll: {
     flex: 1,
     backgroundColor: Colors.surfaceRecessed,
-    minHeight: 420,
+    minHeight: 280,
   },
   canvasScrollContent: {
     padding: 16,
@@ -475,5 +543,17 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.dangerText,
     textAlign: 'center',
+  },
+  shortcutFooter: {
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+    backgroundColor: Colors.surfaceMuted,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  shortcutFooterText: {
+    fontFamily: Typography.bodyFont,
+    fontSize: 12,
+    color: Colors.textSecondary,
   },
 });

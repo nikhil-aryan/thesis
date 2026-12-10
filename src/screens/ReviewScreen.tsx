@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -53,8 +54,9 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
   onBackToWorkspace,
   onDirtyChange,
 }) => {
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const isStacked = width < 900;
+  const stickyPaneHeight = Math.max(480, height - 168);
 
   const [review, setReview] = useState<ReviewRecord | null>(null);
   const [job, setJob] = useState<AnalysisJob | null>(null);
@@ -842,7 +844,16 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
 
           {/* Right Pane: Original PDF Viewer */}
           <View
-            style={styles.rightPane}
+            style={[
+              styles.rightPane,
+              !isStacked &&
+                Platform.OS === 'web' &&
+                ({
+                  position: 'sticky',
+                  top: 16,
+                  height: stickyPaneHeight,
+                } as unknown as object),
+            ]}
             onLayout={(e) => {
               pdfSectionYRef.current = e.nativeEvent.layout.y;
             }}
@@ -866,6 +877,7 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
               currentPage={currentPdfPage}
               highlightedCitationLabel={highlightedCitation}
               hasVisualOnlyWarning={hasVisualOnly}
+              shortcutsEnabled={review.status === 'ready' && !showUnsavedExportModal}
               onPageChange={(page) => {
                 setCurrentPdfPage(page);
                 setHighlightedCitation(null);
