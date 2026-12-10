@@ -112,82 +112,136 @@ export async function analyzePitchDeckWithGemini(params: {
     'Extract all 7 facts (company, sector, stage, headquarters, traction, team, funding_ask), evaluate the 4 thesis criteria (stage, sector, geography, guidance), and generate 2 to 5 concrete unanswered diligence questions for the analyst.',
   ].join('\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: 'application/pdf',
-            data: base64Pdf,
+  const candidateModels = [
+    'gemini-4-hydrogen',
+    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
+    'gemini-3.5-flash-lite',
+  ];
+  let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < candidateModels.length; attempt++) {
+    const modelName = candidateModels[attempt];
+    try {
+      response = await ai.models.generateContent({
+        model: modelName,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'application/pdf',
+                data: base64Pdf,
+              },
+            },
+            {
+              text: userPrompt,
+            },
+          ],
+        },
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: {
+                type: Type.STRING,
+                description:
+                  'Concise 2-3 sentence factual English summary without numerical scores or invest recommendations.',
+              },
+              facts: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    key: {
+                      type: Type.STRING,
+                      enum: [
+                        'company',
+                        'sector',
+                        'stage',
+                        'headquarters',
+                        'traction',
+                        'team',
+                        'funding_ask',
+                      ],
+                    },
+                    label: { type: Type.STRING },
+                    value: { type: Type.STRING },
+                    currency: { type: Type.STRING },
+                    period: { type: Type.STRING },
+                    page: { type: Type.INTEGER, nullable: true },
+                    excerpt: { type: Type.STRING },
+                    flag: {
+                      type: Type.STRING,
+                      enum: ['none', 'missing', 'unreadable', 'conflicting', 'visual_only'],
+                    },
+                    flagReason: { type: Type.STRING },
+                  },
+                  required: ['key', 'label', 'value', 'page', 'excerpt', 'flag'],
+                },
+              },
+              criteria: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: {
+                      type: Type.STRING,
+                      enum: ['stage', 'sector', 'geography', 'guidance'],
+                    },
+                    label: { type: Type.STRING },
+                    status: {
+                      type: Type.STRING,
+                      enum: ['matches', 'unclear', 'outside_focus'],
+                    },
+                    reason: { type: Type.STRING },
+                    evidence: { type: Type.STRING },
+                    page: { type: Type.INTEGER, nullable: true },
+                  },
+                  required: ['id', 'label', 'status', 'reason', 'evidence', 'page'],
+                },
+              },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    question: { type: Type.STRING },
+                    context: { type: Type.STRING },
+                    page: { type: Type.INTEGER, nullable: true },
+                  },
+                  required: ['id', 'question', 'context', 'page'],
+                },
+              },
+            },
+            required: ['summary', 'facts', 'criteria', 'questions'],
           },
         },
-        {
-          text: userPrompt,
-        },
-      ],
-    },
-    config: {
-      systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          summary: {
-            type: Type.STRING,
-            description: 'Concise 2-3 sentence factual English summary without numerical scores or invest recommendations.',
-          },
-          facts: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                key: { type: Type.STRING },
-                label: { type: Type.STRING },
-                value: { type: Type.STRING },
-                currency: { type: Type.STRING },
-                period: { type: Type.STRING },
-                page: { type: Type.INTEGER, nullable: true },
-                excerpt: { type: Type.STRING },
-                flag: { type: Type.STRING },
-                flagReason: { type: Type.STRING },
-              },
-              required: ['key', 'label', 'value', 'page', 'excerpt', 'flag'],
-            },
-          },
-          criteria: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                label: { type: Type.STRING },
-                status: { type: Type.STRING },
-                reason: { type: Type.STRING },
-                evidence: { type: Type.STRING },
-                page: { type: Type.INTEGER, nullable: true },
-              },
-              required: ['id', 'label', 'status', 'reason', 'evidence', 'page'],
-            },
-          },
-          questions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                question: { type: Type.STRING },
-                context: { type: Type.STRING },
-                page: { type: Type.INTEGER, nullable: true },
-              },
-              required: ['id', 'question', 'context', 'page'],
-            },
-          },
-        },
-        required: ['summary', 'facts', 'criteria', 'questions'],
-      },
-    },
-  });
+      });
+      break;
+    } catch (err) {
+      lastError = err;
+      const errStatus = (err as { status?: number })?.status;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isTransient =
+        errStatus === 503 ||
+        errStatus === 429 ||
+        /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded/i.test(errMsg);
+      if (!isTransient || attempt === candidateModels.length - 1) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 900 * (attempt + 1)));
+    }
+  }
+
+  if (!response) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Unable to obtain response from Gemini model.');
+  }
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
@@ -199,6 +253,36 @@ export async function analyzePitchDeckWithGemini(params: {
     parsedJson = JSON.parse(rawText);
   } catch {
     throw new Error('Model response was not valid structured JSON.');
+  }
+
+  // Normalize flag/status strings defensively before strict Zod schema check
+  if (parsedJson && typeof parsedJson === 'object') {
+    const obj = parsedJson as {
+      facts?: Array<Record<string, unknown>>;
+      criteria?: Array<Record<string, unknown>>;
+    };
+    const validFlags = new Set(['none', 'missing', 'unreadable', 'conflicting', 'visual_only']);
+    if (Array.isArray(obj.facts)) {
+      for (const fact of obj.facts) {
+        const rawFlag = String(fact.flag || 'none').toLowerCase().trim();
+        fact.flag = validFlags.has(rawFlag) ? rawFlag : 'none';
+      }
+    }
+    const validStatuses = new Set(['matches', 'unclear', 'outside_focus']);
+    if (Array.isArray(obj.criteria)) {
+      for (const crit of obj.criteria) {
+        const rawStatus = String(crit.status || 'unclear').toLowerCase().trim();
+        if (validStatuses.has(rawStatus)) {
+          crit.status = rawStatus;
+        } else if (rawStatus.includes('match')) {
+          crit.status = 'matches';
+        } else if (rawStatus.includes('outside')) {
+          crit.status = 'outside_focus';
+        } else {
+          crit.status = 'unclear';
+        }
+      }
+    }
   }
 
   const validated = AiOutputSchema.parse(parsedJson);

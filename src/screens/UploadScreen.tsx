@@ -127,6 +127,36 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({
     }
   };
 
+  const handleLoadTestDeck = async () => {
+    setErrorMessage(null);
+    setSelectedFile(null);
+    setValidatingFile(true);
+    try {
+      const response = await fetch('/Veloce_Freight_Seed_Deck.pdf');
+      if (!response.ok) {
+        throw new Error('Test pitch deck PDF could not be loaded.');
+      }
+      const buffer = await response.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+      const pageCount = pdfDoc.getPageCount();
+      const base64Data = bytes.length <= 2_500_000 ? uint8ArrayToBase64(bytes) : '';
+      setSelectedFile({
+        filename: 'Veloce_Freight_Seed_Deck.pdf',
+        sizeBytes: bytes.length,
+        pages: pageCount,
+        bytes,
+        base64Data,
+      });
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to load test pitch deck.'
+      );
+    } finally {
+      setValidatingFile(false);
+    }
+  };
+
   const handleAnalyze = async () => {
     if (!thesis) {
       setErrorMessage('Configure and save your fund thesis before analyzing a deck.');
@@ -253,6 +283,19 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({
               One unencrypted PDF · English or Spanish · Max 20 MB · Max 40 pages
             </Text>
           </Pressable>
+
+          {Platform.OS === 'web' && !selectedFile ? (
+            <Pressable
+              onPress={() => void handleLoadTestDeck()}
+              disabled={validatingFile || submitting}
+              style={styles.linkButton}
+              accessibilityRole="button"
+            >
+              <Text style={styles.linkButtonText}>
+                Load Test Pitch Deck (Veloce_Freight_Seed_Deck.pdf)
+              </Text>
+            </Pressable>
+          ) : null}
 
           {selectedFile ? (
             <View style={styles.fileSummaryBox}>
