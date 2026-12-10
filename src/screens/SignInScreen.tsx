@@ -15,6 +15,7 @@ import {
   fetchAccessStatus,
   unlockWithPasscode,
 } from '../services/api';
+import { BrandLogo } from '../components/BrandLogo';
 
 interface SignInScreenProps {
   returnTo?: string;
@@ -124,14 +125,17 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
       keyboardShouldPersistTaps="handled"
     >
       <View style={styles.card}>
-        <Text style={styles.kicker}>Thesis Screening</Text>
+        <View style={styles.brandRow}>
+          <BrandLogo size={32} />
+          <Text style={styles.brandWordmark}>Thesis</Text>
+        </View>
         <Text style={styles.title}>
           {requiresSetup ? 'Set workspace access code' : 'Enter access code'}
         </Text>
         <Text style={styles.subtitle}>
           {requiresSetup
-            ? 'Set a shared access code for your team. Anyone with this code can open the screening workspace.'
-            : 'Private venture screening workspace for inspecting pitch-deck evidence, checking fund thesis fit, and exporting partner briefs.'}
+            ? 'Set a shared access code for your team. Anyone with this code can open the workspace.'
+            : 'Private venture workspace for inspecting pitch-deck evidence, checking fund thesis fit, and exporting partner briefs.'}
         </Text>
 
         {returnTo && returnTo !== '/app' ? (
@@ -252,11 +256,17 @@ const styles = StyleSheet.create({
     padding: 28,
     gap: 18,
   },
-  kicker: {
-    fontFamily: Typography.bodyFont,
-    fontSize: 13,
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  brandWordmark: {
+    fontFamily: Typography.headingFont,
+    fontSize: 22,
     fontWeight: '600',
-    color: Colors.textSecondary,
+    color: Colors.primary,
+    letterSpacing: -0.2,
   },
   title: {
     fontFamily: Typography.headingFont,

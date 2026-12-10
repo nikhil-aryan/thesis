@@ -109,7 +109,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     <View style={styles.headerWrapper}>
       <View style={[styles.titleRow, isCompact && styles.titleRowStacked]}>
         <View style={styles.titleBlock}>
-          <Text style={styles.pageTitle}>Screening Workspace</Text>
+          <Text style={styles.pageTitle}>Deal Workspace</Text>
           <Text style={styles.pageSubtitle}>
             Inspect extracted deck facts, verify 1-based page citations, and prepare partner briefs.
           </Text>

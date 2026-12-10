@@ -617,7 +617,7 @@ async function startServer(): Promise<void> {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Thesis Screening server listening on http://localhost:${PORT}`);
+    console.log(`Thesis server listening on http://localhost:${PORT}`);
   });
 }
 

@@ -112,7 +112,7 @@ export async function generateReviewBriefPdfBytes(review: ReviewRecord): Promise
   const companyFact = review.savedOutput.facts.find((f) => f.key === 'company');
   const companyName = companyFact?.value || review.filename.replace(/\.pdf$/i, '');
 
-  drawParagraph('THESIS SCREENING -- PARTNER BRIEF', {
+  drawParagraph('THESIS -- PARTNER BRIEF', {
     font: sansBold,
     size: 9,
     color: muted,
@@ -238,7 +238,7 @@ export async function generateReviewBriefPdfBytes(review: ReviewRecord): Promise
   y -= 6;
   drawDivider();
   drawParagraph(
-    'Note: Evidence-checked screening brief exported locally from Thesis Screening. Local PDF exports cannot be recalled after download.',
+    'Note: Evidence-checked brief exported locally from Thesis. Local PDF exports cannot be recalled after download.',
     { size: 8.5, color: muted }
   );
 

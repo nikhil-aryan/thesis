@@ -423,7 +423,7 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
             {review.filename} · {review.pages} pages · {review.language.toUpperCase()}
           </Text>
           <Text style={styles.processingTitle}>
-            {isFailed ? 'Screening analysis failed' : 'Screening pitch deck'}
+            {isFailed ? 'Deck analysis failed' : 'Analyzing pitch deck'}
           </Text>
 
           {!isFailed ? (
@@ -645,7 +645,7 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
           <View style={styles.leftPane}>
             {/* Summary */}
             <View style={styles.sectionCard}>
-              <Text style={styles.sectionTitle}>Screening Summary</Text>
+              <Text style={styles.sectionTitle}>Executive Summary</Text>
               <TextInput
                 value={draft.summary}
                 onChangeText={(val) => {
@@ -654,7 +654,7 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
                 }}
                 multiline
                 style={styles.summaryTextArea}
-                accessibilityLabel="Screening summary"
+                accessibilityLabel="Executive summary"
               />
               <Text style={styles.snapshotCaption}>
                 Evaluated against Thesis v{review.thesisSnapshot.version}:{' '}

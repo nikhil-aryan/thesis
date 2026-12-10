@@ -265,7 +265,7 @@ export default function App() {
     return (
       <View style={styles.bootScreen}>
         <ActivityIndicator size="small" color={Colors.primary} />
-        <Text style={styles.bootText}>Loading Thesis Screening…</Text>
+        <Text style={styles.bootText}>Loading Thesis…</Text>
       </View>
     );
   }

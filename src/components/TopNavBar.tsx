@@ -11,6 +11,7 @@ import { Menu, X } from 'lucide-react';
 import { Colors, Radii, TouchTarget, Typography } from '../theme/tokens';
 import type { AppRoute, UserProfile } from '../types/domain';
 import { getInitials } from '../utils/pdfValidation';
+import { BrandLogo } from './BrandLogo';
 
 interface TopNavBarProps {
   currentRoute: AppRoute;
@@ -51,13 +52,14 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   return (
     <View style={styles.headerWrapper}>
       <View style={styles.headerInner}>
-        {/* Zone 1: Single-element brand wordmark */}
+        {/* Zone 1: Brand logo + wordmark */}
         <Pressable
           onPress={() => handlePress({ name: 'workspace' })}
           style={styles.brandButton}
           accessibilityRole="button"
-          accessibilityLabel="Thesis Screening Workspace"
+          accessibilityLabel="Thesis Workspace"
         >
+          <BrandLogo size={32} />
           <Text style={styles.brandWordmark} numberOfLines={1}>
             Thesis
           </Text>
@@ -131,7 +133,10 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
         <View style={styles.modalBackdrop}>
           <View style={styles.mobileDrawer}>
             <View style={styles.drawerHeader}>
-              <Text style={styles.brandWordmark}>Thesis</Text>
+              <View style={styles.drawerBrandRow}>
+                <BrandLogo size={28} />
+                <Text style={styles.brandWordmark}>Thesis</Text>
+              </View>
               <Pressable
                 onPress={() => setMenuOpen(false)}
                 style={styles.closeButton}
@@ -211,8 +216,15 @@ const styles = StyleSheet.create({
   },
   brandButton: {
     minHeight: TouchTarget.minHeight,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     flexShrink: 0,
+  },
+  drawerBrandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   brandWordmark: {
     fontFamily: Typography.headingFont,
