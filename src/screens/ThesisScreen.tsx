@@ -38,10 +38,13 @@ export const ThesisScreen: React.FC<ThesisScreenProps> = ({
   const { width } = useWindowDimensions();
   const isStacked = width < 900;
 
-  const [stage, setStage] = useState(thesis?.selections.stage || 'Seed');
-  const [sector, setSector] = useState(thesis?.selections.sector || 'B2B Enterprise Software');
-  const [geography, setGeography] = useState(thesis?.selections.geography || 'Europe (EU & UK)');
-  const [guidance, setGuidance] = useState(thesis?.guidance || '');
+  const [stage, setStage] = useState(thesis?.selections.stage || 'Any');
+  const [sector, setSector] = useState(thesis?.selections.sector || 'Any');
+  const [geography, setGeography] = useState(thesis?.selections.geography || 'Any');
+  const [guidance, setGuidance] = useState(
+    thesis?.guidance ||
+      'Minimum funding ask of USD 150,000 (or equivalent). Open to all sectors, business models, stages, and global markets.'
+  );
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);

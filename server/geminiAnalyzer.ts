@@ -95,8 +95,9 @@ export async function analyzePitchDeckWithGemini(params: {
     '3. If a fact is missing, unreadable, conflicting across slides, or visible only in a chart/graphic, set flag to "missing", "unreadable", "conflicting", or "visual_only" with an explicit flagReason.',
     '4. Never infer company headquarters/geography from the language of the deck (e.g., Spanish deck does not imply Spain).',
     '5. Never infer fund check size from total fundraising ask.',
-    '6. Evaluate each thesis criterion using ONLY "matches", "unclear", or "outside_focus". Missing information must NEVER become "matches" — mark it "unclear" with an explicit missing-information explanation.',
-    '7. Do NOT output numerical scores, investment recommendations (pass/invest), or automatic rejection claims.',
+    '6. Evaluate each thesis criterion using ONLY "matches", "unclear", or "outside_focus". If a structured criterion (Target Stage, Target Sector, Target Geography) is set to "Any", mark it "matches". Otherwise, missing information must NEVER become "matches" — mark it "unclear" with an explicit missing-information explanation.',
+    '7. When Written Guidance specifies a minimum or target funding threshold (such as USD 150,000), compare the deck\'s stated funding_ask directly against that threshold: mark "matches" if at or above the minimum, "outside_focus" if explicitly below it, or "unclear" if the round size/currency is unstated.',
+    '8. Do NOT output numerical scores, investment recommendations (pass/invest), or automatic rejection claims.',
   ].join('\n');
 
   const userPrompt = [
@@ -313,12 +314,18 @@ export async function analyzePitchDeckWithGemini(params: {
       reason = 'Fund thesis specifies "Any" geography.';
     }
 
-    // Missing information never becomes a match
+    // Missing information never becomes a match unless thesis explicitly selects "Any"
     if (
       status === 'matches' &&
-      ((c.id === 'stage' && missingFactKeys.has('stage')) ||
-        (c.id === 'sector' && missingFactKeys.has('sector')) ||
-        (c.id === 'geography' && missingFactKeys.has('headquarters')))
+      ((c.id === 'stage' &&
+        params.thesis.selections.stage !== 'Any' &&
+        missingFactKeys.has('stage')) ||
+        (c.id === 'sector' &&
+          params.thesis.selections.sector !== 'Any' &&
+          missingFactKeys.has('sector')) ||
+        (c.id === 'geography' &&
+          params.thesis.selections.geography !== 'Any' &&
+          missingFactKeys.has('headquarters')))
     ) {
       status = 'unclear';
       reason = 'Required fact is missing or unstated in the deck; marked unclear instead of matching.';

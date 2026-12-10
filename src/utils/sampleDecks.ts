@@ -5,12 +5,12 @@ export const DEFAULT_THESIS: FundThesis = {
   id: 'thesis-default',
   ownerId: 'demo-user',
   selections: {
-    stage: 'Seed',
-    sector: 'B2B Enterprise Software',
-    geography: 'Europe (EU & UK)',
+    stage: 'Any',
+    sector: 'Any',
+    geography: 'Any',
   },
   guidance:
-    'Target initial ARR above EUR 250k or verifiable enterprise paid pilots, technical founding team, and clear capital efficiency. No hardware-heavy balance sheets.',
+    'Minimum funding ask of USD 150,000 (or equivalent). Open to all sectors, business models, stages, and global markets.',
   version: 1,
   updatedAt: '2026-11-27T09:00:00.000Z',
 };
