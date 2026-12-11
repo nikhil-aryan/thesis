@@ -1,5 +1,9 @@
 import type {
   AnalysisJob,
+  AutomationConfig,
+  AutomationMatchedDeck,
+  AutomationRun,
+  AutomationsPayload,
   DeckLanguage,
   DeckRecord,
   FundThesis,
@@ -280,3 +284,44 @@ export async function fetchDeckPdfBytes(deckId: string): Promise<Uint8Array> {
   const buffer = await response.arrayBuffer();
   return new Uint8Array(buffer);
 }
+
+export async function fetchAutomations(): Promise<AutomationsPayload> {
+  return apiFetch<AutomationsPayload>('/api/automations');
+}
+
+export async function saveAutomationConfig(payload: {
+  webhookUrl?: string;
+  notifyOnAnalysis: boolean;
+  staleReminderEnabled: boolean;
+  reminderDays: number;
+}): Promise<AutomationsPayload> {
+  return apiFetch<AutomationsPayload>('/api/automations', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function runReminderAutomationNow(): Promise<{
+  run: AutomationRun;
+  runs: AutomationRun[];
+  qualifyingDecks: AutomationMatchedDeck[];
+}> {
+  return apiFetch<{
+    run: AutomationRun;
+    runs: AutomationRun[];
+    qualifyingDecks: AutomationMatchedDeck[];
+  }>('/api/automations/run-reminders', {
+    method: 'POST',
+  });
+}
+
+export async function sendTestWebhook(): Promise<{
+  run: AutomationRun;
+  runs: AutomationRun[];
+}> {
+  return apiFetch<{ run: AutomationRun; runs: AutomationRun[] }>(
+    '/api/automations/test-webhook',
+    { method: 'POST' }
+  );
+}
+

@@ -16,5 +16,11 @@
       "source": "/((?!api/|assets/|.*\\.[a-zA-Z0-9]+$).*)",
       "destination": "/index.html"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/automations/cron",
+      "schedule": "0 9 * * *"
+    }
   ]
 }

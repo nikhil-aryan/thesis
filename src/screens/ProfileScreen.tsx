@@ -8,10 +8,23 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { Bell, Check } from 'lucide-react';
 import { Colors, Radii, TouchTarget, Typography } from '../theme/tokens';
 import type { UserProfile } from '../types/domain';
 import { getInitials } from '../utils/pdfValidation';
-import { updateProfile } from '../services/api';
+import {
+  fetchAutomations,
+  runReminderAutomationNow,
+  saveAutomationConfig,
+  updateProfile,
+} from '../services/api';
+
+const REMINDER_DAYS_OPTIONS = [
+  { days: 3, label: '3 days' },
+  { days: 7, label: '7 days' },
+  { days: 14, label: '14 days' },
+  { days: 30, label: '30 days' },
+] as const;
 
 interface ProfileScreenProps {
   profile: UserProfile;
@@ -37,16 +50,66 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
+  const [remindersLoading, setRemindersLoading] = useState(true);
+  const [savedReminderSnap, setSavedReminderSnap] = useState({
+    notifyOnAnalysis: true,
+    staleReminderEnabled: true,
+    reminderDays: 7,
+  });
+  const [notifyOnAnalysis, setNotifyOnAnalysis] = useState(true);
+  const [staleReminderEnabled, setStaleReminderEnabled] = useState(true);
+  const [reminderDays, setReminderDays] = useState(7);
+  const [savingReminders, setSavingReminders] = useState(false);
+  const [sendingDigest, setSendingDigest] = useState(false);
+  const [reminderError, setReminderError] = useState<string | null>(null);
+  const [reminderSuccess, setReminderSuccess] = useState<string | null>(null);
+
   useEffect(() => {
     setDisplayName(profile.displayName);
     setFundName(profile.fundName);
     setJobTitle(profile.jobTitle);
   }, [profile]);
 
-  const isDirty =
+  useEffect(() => {
+    let cancelled = false;
+    async function loadReminders() {
+      try {
+        const data = await fetchAutomations();
+        if (cancelled) return;
+        const snap = {
+          notifyOnAnalysis: data.config.notifyOnAnalysis,
+          staleReminderEnabled: data.config.staleReminderEnabled,
+          reminderDays: [3, 7, 14, 30].includes(data.config.reminderDays)
+            ? data.config.reminderDays
+            : 7,
+        };
+        setSavedReminderSnap(snap);
+        setNotifyOnAnalysis(snap.notifyOnAnalysis);
+        setStaleReminderEnabled(snap.staleReminderEnabled);
+        setReminderDays(snap.reminderDays);
+      } catch {
+        // Keep defaults if unable to fetch
+      } finally {
+        if (!cancelled) setRemindersLoading(false);
+      }
+    }
+    void loadReminders();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const isProfileDirty =
     displayName !== profile.displayName ||
     fundName !== profile.fundName ||
     jobTitle !== profile.jobTitle;
+
+  const isRemindersDirty =
+    notifyOnAnalysis !== savedReminderSnap.notifyOnAnalysis ||
+    staleReminderEnabled !== savedReminderSnap.staleReminderEnabled ||
+    reminderDays !== savedReminderSnap.reminderDays;
+
+  const isDirty = isProfileDirty || isRemindersDirty;
 
   useEffect(() => {
     onDirtyChange(isDirty);
@@ -87,6 +150,63 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     setJobTitle(profile.jobTitle);
     setErrorMessage(null);
     setSuccessMessage(null);
+  };
+
+  const handleSaveReminders = async () => {
+    setSavingReminders(true);
+    setReminderError(null);
+    setReminderSuccess(null);
+    try {
+      const res = await saveAutomationConfig({
+        notifyOnAnalysis,
+        staleReminderEnabled,
+        reminderDays,
+      });
+      setSavedReminderSnap({
+        notifyOnAnalysis: res.config.notifyOnAnalysis,
+        staleReminderEnabled: res.config.staleReminderEnabled,
+        reminderDays: res.config.reminderDays,
+      });
+      setReminderSuccess('Reminder preferences saved.');
+    } catch (err) {
+      setReminderError(
+        err instanceof Error ? err.message : 'Unable to save reminder preferences.'
+      );
+    } finally {
+      setSavingReminders(false);
+    }
+  };
+
+  const handleSendDigestNow = async () => {
+    setSendingDigest(true);
+    setReminderError(null);
+    setReminderSuccess(null);
+    try {
+      if (isRemindersDirty) {
+        const saved = await saveAutomationConfig({
+          notifyOnAnalysis,
+          staleReminderEnabled,
+          reminderDays,
+        });
+        setSavedReminderSnap({
+          notifyOnAnalysis: saved.config.notifyOnAnalysis,
+          staleReminderEnabled: saved.config.staleReminderEnabled,
+          reminderDays: saved.config.reminderDays,
+        });
+      }
+      const res = await runReminderAutomationNow();
+      if (res.run.status === 'failed') {
+        setReminderError(res.run.errorMessage || res.run.summary);
+      } else {
+        setReminderSuccess(res.run.summary);
+      }
+    } catch (err) {
+      setReminderError(
+        err instanceof Error ? err.message : 'Unable to send reminder digest.'
+      );
+    } finally {
+      setSendingDigest(false);
+    }
   };
 
   return (
@@ -213,17 +333,17 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
 
             <Pressable
               onPress={handleCancel}
-              disabled={!isDirty || saving}
+              disabled={!isProfileDirty || saving}
               style={[
                 styles.secondaryButton,
-                (!isDirty || saving) && styles.buttonDisabled,
+                (!isProfileDirty || saving) && styles.buttonDisabled,
               ]}
               accessibilityRole="button"
             >
               <Text style={styles.secondaryButtonText}>Cancel</Text>
             </Pressable>
 
-            {profile.displayName.trim() && !isDirty ? (
+            {profile.displayName.trim() && !isProfileDirty ? (
               <Pressable
                 onPress={onContinueToWorkspace}
                 style={styles.secondaryButton}
@@ -233,6 +353,141 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
               </Pressable>
             ) : null}
           </View>
+        </View>
+
+        {/* Deal Reminders */}
+        <View style={styles.card}>
+          <View style={styles.reminderHeader}>
+            <Bell size={18} color={Colors.primary} />
+            <Text style={styles.sectionTitle}>Deal Reminders</Text>
+          </View>
+          <Text style={styles.reminderSubtitle}>
+            Stay ahead of stalled deals, unanswered founder questions, and unreviewed workspaces.
+          </Text>
+
+          {remindersLoading ? (
+            <ActivityIndicator size="small" color={Colors.primary} />
+          ) : (
+            <>
+              <Pressable
+                onPress={() => {
+                  setNotifyOnAnalysis((v) => !v);
+                  setReminderSuccess(null);
+                }}
+                style={styles.toggleRow}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: notifyOnAnalysis }}
+              >
+                <View style={[styles.checkboxBox, notifyOnAnalysis && styles.checkboxBoxChecked]}>
+                  {notifyOnAnalysis ? <Check size={14} color={Colors.primaryText} /> : null}
+                </View>
+                <View style={styles.toggleTextBlock}>
+                  <Text style={styles.toggleTitle}>New deck triage alerts</Text>
+                  <Text style={styles.toggleBody}>
+                    Automatically dispatch a deal brief summary whenever a pitch deck finishes screening.
+                  </Text>
+                </View>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  setStaleReminderEnabled((v) => !v);
+                  setReminderSuccess(null);
+                }}
+                style={styles.toggleRow}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: staleReminderEnabled }}
+              >
+                <View
+                  style={[styles.checkboxBox, staleReminderEnabled && styles.checkboxBoxChecked]}
+                >
+                  {staleReminderEnabled ? <Check size={14} color={Colors.primaryText} /> : null}
+                </View>
+                <View style={styles.toggleTextBlock}>
+                  <Text style={styles.toggleTitle}>Scheduled follow-up & inactivity reminders</Text>
+                  <Text style={styles.toggleBody}>
+                    Send a daily reminder when ready deals still have open diligence questions or sit unreviewed.
+                  </Text>
+                </View>
+              </Pressable>
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>Remind after inactivity of</Text>
+                <View style={styles.cadenceRow}>
+                  {REMINDER_DAYS_OPTIONS.map((opt) => {
+                    const active = reminderDays === opt.days;
+                    return (
+                      <Pressable
+                        key={opt.days}
+                        onPress={() => {
+                          setReminderDays(opt.days);
+                          setReminderSuccess(null);
+                        }}
+                        style={[styles.cadenceChip, active && styles.cadenceChipActive]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                      >
+                        <Text
+                          style={[
+                            styles.cadenceChipText,
+                            active && styles.cadenceChipTextActive,
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {reminderError ? (
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>{reminderError}</Text>
+                </View>
+              ) : null}
+
+              {reminderSuccess ? (
+                <View style={styles.successBox}>
+                  <Text style={styles.successText}>{reminderSuccess}</Text>
+                </View>
+              ) : null}
+
+              <View style={styles.actionsRow}>
+                <Pressable
+                  onPress={() => void handleSaveReminders()}
+                  disabled={savingReminders || !isRemindersDirty}
+                  style={[
+                    styles.primaryButton,
+                    (savingReminders || !isRemindersDirty) && styles.buttonDisabled,
+                  ]}
+                  accessibilityRole="button"
+                >
+                  {savingReminders ? (
+                    <ActivityIndicator size="small" color={Colors.primaryText} />
+                  ) : (
+                    <Text style={styles.primaryButtonText}>Save Reminders</Text>
+                  )}
+                </Pressable>
+
+                <Pressable
+                  onPress={() => void handleSendDigestNow()}
+                  disabled={sendingDigest || savingReminders}
+                  style={[
+                    styles.secondaryButton,
+                    (sendingDigest || savingReminders) && styles.buttonDisabled,
+                  ]}
+                  accessibilityRole="button"
+                >
+                  {sendingDigest ? (
+                    <ActivityIndicator size="small" color={Colors.primary} />
+                  ) : (
+                    <Text style={styles.secondaryButtonText}>Send Reminder Digest Now</Text>
+                  )}
+                </Pressable>
+              </View>
+            </>
+          )}
         </View>
 
         {/* Sign out bar */}
@@ -464,5 +719,87 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     color: Colors.dangerText,
+  },
+  reminderHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sectionTitle: {
+    fontFamily: Typography.headingFont,
+    fontSize: 22,
+    fontWeight: '600',
+    color: Colors.primary,
+  },
+  reminderSubtitle: {
+    fontFamily: Typography.bodyFont,
+    fontSize: 14,
+    lineHeight: 20,
+    color: Colors.textSecondary,
+  },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingVertical: 4,
+  },
+  checkboxBox: {
+    width: 22,
+    height: 22,
+    borderRadius: Radii.control,
+    borderWidth: 1,
+    borderColor: Colors.borderStrong,
+    backgroundColor: Colors.canvas,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  checkboxBoxChecked: {
+    backgroundColor: Colors.primary,
+    borderColor: Colors.primary,
+  },
+  toggleTextBlock: {
+    flex: 1,
+    gap: 2,
+  },
+  toggleTitle: {
+    fontFamily: Typography.bodyFont,
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.primary,
+  },
+  toggleBody: {
+    fontFamily: Typography.bodyFont,
+    fontSize: 13,
+    lineHeight: 19,
+    color: Colors.textSecondary,
+  },
+  cadenceRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  cadenceChip: {
+    minHeight: TouchTarget.minHeight,
+    paddingHorizontal: 14,
+    borderRadius: Radii.control,
+    borderWidth: 1,
+    borderColor: Colors.borderStrong,
+    backgroundColor: Colors.canvas,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cadenceChipActive: {
+    backgroundColor: Colors.primary,
+    borderColor: Colors.primary,
+  },
+  cadenceChipText: {
+    fontFamily: Typography.bodyFont,
+    fontSize: 14,
+    fontWeight: '600',
+    color: Colors.primary,
+  },
+  cadenceChipTextActive: {
+    color: Colors.primaryText,
   },
 });

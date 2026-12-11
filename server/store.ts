@@ -358,6 +358,11 @@ async function getOrCreateSharedWorkspaceUser(): Promise<{
   };
 }
 
+export async function getSharedWorkspaceOwnerId(): Promise<string> {
+  const workspace = await getOrCreateSharedWorkspaceUser();
+  return workspace.userId;
+}
+
 export async function getAccessGateStatus(): Promise<{
   passcodeConfigured: boolean;
   requiresSetup: boolean;

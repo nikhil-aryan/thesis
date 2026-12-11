@@ -169,3 +169,40 @@ export interface WorkspacePayload {
   reviews: ReviewRecord[];
   jobs: AnalysisJob[];
 }
+
+export interface AutomationConfig {
+  webhookUrl: string;
+  notifyOnAnalysis: boolean;
+  staleReminderEnabled: boolean;
+  reminderDays: number;
+  updatedAt: string;
+}
+
+export interface AutomationMatchedDeck {
+  deckId: string;
+  reviewId: string;
+  companyName: string;
+  reason: string;
+  questionsCount: number;
+  unclearCount: number;
+}
+
+export interface AutomationRun {
+  id: string;
+  rule: 'on_analysis_complete' | 'stale_deal_reminder' | 'test_webhook';
+  trigger: 'auto_analysis' | 'scheduled_cron' | 'manual_check' | 'test';
+  triggeredAt: string;
+  status: 'delivered' | 'logged' | 'failed';
+  httpStatus?: number;
+  summary: string;
+  matchedCount: number;
+  matchedDecks: AutomationMatchedDeck[];
+  errorMessage?: string;
+}
+
+export interface AutomationsPayload {
+  config: AutomationConfig;
+  runs: AutomationRun[];
+  qualifyingDecks: AutomationMatchedDeck[];
+}
+

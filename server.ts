@@ -17,6 +17,7 @@ import {
   getJobByReviewForOwner,
   getJobForOwner,
   getReviewForOwner,
+  getSharedWorkspaceOwnerId,
   getUserProfile,
   getUserThesis,
   getWorkspaceForUser,
@@ -34,6 +35,15 @@ import {
   verifyWorkspacePasscode,
 } from './server/store.ts';
 import { analyzePitchDeckWithGemini } from './server/geminiAnalyzer.ts';
+import {
+  findQualifyingReminderDecks,
+  getAutomationState,
+  runStaleDealReminderAutomation,
+  saveAutomationConfig,
+  sendTestWebhookAutomation,
+  touchWorkspaceActivity,
+  triggerAnalysisCompleteAutomation,
+} from './server/automations.ts';
 import { MAX_PDF_BYTES, MAX_PDF_PAGES, isValidPdfHeader } from './src/utils/pdfValidation.ts';
 import type { DeckLanguage, ReviewOutput, ThesisSnapshot } from './src/types/domain.ts';
 
@@ -154,6 +164,7 @@ app.post('/api/auth/sign-out', requireAuth, async (req, res) => {
 app.get('/api/workspace', requireAuth, async (req, res) => {
   try {
     const { userId } = getAuth(req);
+    void touchWorkspaceActivity(userId);
     const data = await getWorkspaceForUser(userId);
     if (!data.profile) {
       res.status(404).json({ error: 'User profile not found.' });
@@ -228,6 +239,7 @@ app.put('/api/thesis', requireAuth, async (req, res) => {
 // --- Background Analysis Pipeline ---
 
 async function runAnalysisPipeline(params: {
+  userId: string;
   jobId: string;
   reviewId: string;
   deckId: string;
@@ -263,6 +275,23 @@ async function runAnalysisPipeline(params: {
         state: 'completed',
         stageLabel: 'Review ready',
       });
+      try {
+        const [deck, review, profile] = await Promise.all([
+          getDeckForOwner(params.deckId, params.userId),
+          getReviewForOwner(params.reviewId, params.userId),
+          getUserProfile(params.userId),
+        ]);
+        if (deck && review) {
+          await triggerAnalysisCompleteAutomation({
+            userId: params.userId,
+            deck,
+            review,
+            profile,
+          });
+        }
+      } catch {
+        // Automation webhook failures never fail pitch-deck analysis
+      }
     }
   } catch (err) {
     const message =
@@ -403,6 +432,7 @@ app.post('/api/decks/analyze', requireAuth, async (req, res) => {
     });
 
     const pipelinePromise = runAnalysisPipeline({
+      userId,
       jobId: job.id,
       reviewId: review.id,
       deckId: deck.id,
@@ -551,6 +581,7 @@ app.post('/api/reviews/:reviewId/reanalyze', requireAuth, async (req, res) => {
     }
 
     const pipelinePromise = runAnalysisPipeline({
+      userId,
       jobId: prepared.job.id,
       reviewId: prepared.review.id,
       deckId: prepared.deck.id,
@@ -595,6 +626,152 @@ app.delete('/api/decks/:deckId', requireAuth, async (req, res) => {
     res.json({ ok: true });
   } catch (err) {
     sendRouteError(res, err, 'Unable to delete deck.');
+  }
+});
+
+// --- Automations & Make.com Webhooks ---
+
+app.get('/api/automations', requireAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const [state, workspace] = await Promise.all([
+      getAutomationState(userId),
+      getWorkspaceForUser(userId),
+    ]);
+    const qualifyingDecks = findQualifyingReminderDecks({
+      decks: workspace.decks,
+      reviews: workspace.reviews,
+      reminderDays: state.config.reminderDays,
+    });
+    res.json({
+      config: { ...state.config, webhookUrl: '' },
+      runs: state.runs,
+      qualifyingDecks,
+    });
+  } catch (err) {
+    sendRouteError(res, err, 'Unable to load automation settings.');
+  }
+});
+
+app.put('/api/automations', requireAuth, async (req, res) => {
+  const { userId } = getAuth(req);
+  const schema = z.object({
+    webhookUrl: z.string().max(1000).optional(),
+    notifyOnAnalysis: z.boolean(),
+    staleReminderEnabled: z.boolean(),
+    reminderDays: z.number().int().min(0).max(90),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid automation settings.' });
+    return;
+  }
+  try {
+    const existing = await getAutomationState(userId);
+    const saved = await saveAutomationConfig(userId, {
+      webhookUrl: parsed.data.webhookUrl ?? existing.config.webhookUrl,
+      notifyOnAnalysis: parsed.data.notifyOnAnalysis,
+      staleReminderEnabled: parsed.data.staleReminderEnabled,
+      reminderDays: parsed.data.reminderDays,
+    });
+    if (!saved.ok) {
+      res.status(400).json({ error: saved.message });
+      return;
+    }
+    const [state, workspace] = await Promise.all([
+      getAutomationState(userId),
+      getWorkspaceForUser(userId),
+    ]);
+    const qualifyingDecks = findQualifyingReminderDecks({
+      decks: workspace.decks,
+      reviews: workspace.reviews,
+      reminderDays: saved.config.reminderDays,
+    });
+    res.json({
+      config: { ...saved.config, webhookUrl: '' },
+      runs: state.runs,
+      qualifyingDecks,
+    });
+  } catch (err) {
+    sendRouteError(res, err, 'Unable to save automation settings.');
+  }
+});
+
+app.post('/api/automations/run-reminders', requireAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const workspace = await getWorkspaceForUser(userId);
+    const { run, runs } = await runStaleDealReminderAutomation({
+      userId,
+      trigger: 'manual_check',
+      decks: workspace.decks,
+      reviews: workspace.reviews,
+      profile: workspace.profile,
+    });
+    const state = await getAutomationState(userId);
+    const qualifyingDecks = findQualifyingReminderDecks({
+      decks: workspace.decks,
+      reviews: workspace.reviews,
+      reminderDays: state.config.reminderDays,
+    });
+    res.json({ run, runs, qualifyingDecks });
+  } catch (err) {
+    sendRouteError(res, err, 'Unable to run reminder automation.');
+  }
+});
+
+app.post('/api/automations/test-webhook', requireAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const profile = await getUserProfile(userId);
+    const { run, runs } = await sendTestWebhookAutomation({ userId, profile });
+    res.json({ run, runs });
+  } catch (err) {
+    sendRouteError(res, err, 'Unable to send test webhook.');
+  }
+});
+
+app.all('/api/automations/cron', async (req, res) => {
+  try {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const bearer = extractBearerToken(req);
+    const session = bearer ? await verifyAccessToken(bearer) : null;
+    const isVercelCron =
+      Boolean(process.env.VERCEL) &&
+      (req.headers['x-vercel-cron'] === '1' ||
+        String(req.headers['user-agent'] || '').startsWith('vercel-cron/'));
+
+    if (cronSecret) {
+      if (bearer !== cronSecret && !session) {
+        res.status(401).json({ error: 'Unauthorized cron invocation.' });
+        return;
+      }
+    } else if (!isVercelCron && !session) {
+      res.status(401).json({ error: 'Authentication or Vercel Cron header required.' });
+      return;
+    }
+
+    const userId = session?.userId || (await getSharedWorkspaceOwnerId());
+    const [state, workspace] = await Promise.all([
+      getAutomationState(userId),
+      getWorkspaceForUser(userId),
+    ]);
+
+    if (!state.config.staleReminderEnabled) {
+      res.json({ ok: true, skipped: true, reason: 'Stale deal reminder automation is paused.' });
+      return;
+    }
+
+    const { run } = await runStaleDealReminderAutomation({
+      userId,
+      trigger: 'scheduled_cron',
+      decks: workspace.decks,
+      reviews: workspace.reviews,
+      profile: workspace.profile,
+    });
+    res.json({ ok: true, run });
+  } catch (err) {
+    sendRouteError(res, err, 'Scheduled automation run failed.');
   }
 });
 
